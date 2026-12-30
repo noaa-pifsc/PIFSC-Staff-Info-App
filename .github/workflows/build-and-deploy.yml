@@ -2,8 +2,14 @@ name: Build and Deploy to OCI
 
 on:
   push:
-    branches:
-      - master, github_cd  # Replace if your default branch has a different name
+    branches: [master, github_cd]
+  workflow_dispatch:
+    inputs:
+      debug_enabled:
+        description: 'Run with verbose debug logs'
+        required: false
+        default: false
+        type: boolean
 
 env:
   OCI_CLI_REGION: ${{ vars.OCI_CLI_REGION }}
