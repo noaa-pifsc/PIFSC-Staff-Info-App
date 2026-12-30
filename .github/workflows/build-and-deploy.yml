@@ -2,7 +2,7 @@ name: Build and Deploy to OCI
 
 on:
   push:
-    branches: [master, github_cd]
+    branches: [github_cd]
   workflow_dispatch:
     inputs:
       debug_enabled:
