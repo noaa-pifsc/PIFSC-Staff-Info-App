@@ -1,0 +1,95 @@
+name: Build and Deploy to OCI
+
+on:
+  push:
+    branches:
+      - master, github_cd  # Replace if your default branch has a different name
+
+env:
+  OCI_CLI_REGION: ${{ vars.OCI_CLI_REGION }}
+  OCIR_HOST: ${{ vars.OCIR_HOST }}
+  OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
+  IMAGE: ${{ vars.OCIR_HOST }}/${{ vars.OCIR_NAMESPACE }}/pifsc-staff-info-app
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.meta.outputs.short_sha }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Generate short SHA tag
+        id: meta
+        run: echo "short_sha=${GITHUB_SHA::8}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to OCIR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.OCIR_HOST }}
+          username: ${{ vars.OCIR_NAMESPACE }}/${{ secrets.OCI_USER_NAME }}
+          password: ${{ secrets.OCIR_TOKEN }}
+
+      - name: Build and push Docker image
+        run: |
+          docker build -t "${IMAGE}:${{ steps.meta.outputs.short_sha }}" .
+          docker push "${IMAGE}:${{ steps.meta.outputs.short_sha }}"
+
+      - name: Log out of OCIR
+        if: always()
+        run: docker logout "${OCIR_HOST}" || true
+
+  deploy-dev:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: dev
+    env:
+      IMAGE_TAG: ${{ needs.build.outputs.image_tag }}
+      APP_NAME: ${{ vars.APP_NAME }}
+      APP_PORT: ${{ vars.APP_PORT }}
+      CI_COMPARTMENT_ID: ${{ vars.CI_COMPARTMENT_ID }}
+      CI_AD: ${{ vars.CI_AD }}
+      CI_SUBNET_ID: ${{ vars.CI_SUBNET_ID }}
+      LB_ID: ${{ vars.LB_ID }}
+      LB_BACKEND_SET: ${{ vars.LB_BACKEND_SET }}
+      DEFINED_TAGS: ${{ vars.DEFINED_TAGS }}
+      CI_SHAPE: ${{ vars.CI_SHAPE }}
+      CI_OCPUS: ${{ vars.CI_OCPUS }}
+      CI_MEMORY_GB: ${{ vars.CI_MEMORY_GB }}
+      CI_NSG_IDS: ${{ vars.CI_NSG_IDS }}
+      HEALTH_WAIT_SECONDS: ${{ vars.HEALTH_WAIT_SECONDS }}
+      OCI_USER_NAME: ${{ secrets.OCI_USER_NAME }}
+      OCIR_TOKEN: ${{ secrets.OCIR_TOKEN }}
+      OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
+      OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+      OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+      OCI_KEY_FILE: ${{ secrets.OCI_KEY_FILE }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install jq and OCI CLI
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends jq ca-certificates
+          pip install --quiet --no-cache-dir oci-cli
+
+      - name: Configure OCI CLI and verify access
+        run: |
+          mkdir -p ~/.oci && chmod 700 ~/.oci
+          printf '%s\n' "$OCI_KEY_FILE" > ~/.oci/key.pem
+          chmod 600 ~/.oci/key.pem
+          cat > ~/.oci/config <<CFG
+          [DEFAULT]
+          user=$OCI_USER_OCID
+          fingerprint=$OCI_FINGERPRINT
+          tenancy=$OCI_TENANCY_OCID
+          region=$OCI_CLI_REGION
+          key_file=$HOME/.oci/key.pem
+          CFG
+          chmod 600 ~/.oci/config
+          oci lb load-balancer get --load-balancer-id "$LB_ID" --query 'data."display-name"' --raw-output
+          echo "OCI auth OK"
+
+      - name: Run blue/green deployment
+        run: bash ci/deploy.sh
